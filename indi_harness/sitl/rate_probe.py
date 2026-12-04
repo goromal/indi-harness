@@ -45,11 +45,12 @@ def run(args):
     param_file = out / "probe.parm"
     param_file.write_text("".join(f"{k} {v}\n" for k, v in params.items()))
     manifest = {"binary": str(binary), "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-                "parameters": params, "windows": [], "success": False}
+                "parameters": params, "rotor_accel_max": args.rotor_accel_max,
+                "windows": [], "success": False}
     # Refuse to share ports with another run.
     with socket.socket() as check:
         check.bind(("127.0.0.1", 5760))
-    server = Server(port=9002, drag_on=False)
+    server = Server(port=9002, drag_on=False, rotor_accel_max=args.rotor_accel_max)
     truth = []
     original = server.driver.on_packet
     missing = []
@@ -157,6 +158,8 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--stock", action="store_true")
     parser.add_argument("--param", action="append", default=[])
+    parser.add_argument("--rotor-accel-max", type=float, default=0.0,
+                        help="simulator rotor acceleration limit [rad/s^2]; 0 = unlimited")
     run(parser.parse_args())
 
 

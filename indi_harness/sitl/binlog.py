@@ -126,3 +126,34 @@ def read_indc_health(path):
         "u_act": np.asarray(ua, float),
         "fallback": np.asarray(fb, int),
     }
+
+
+def read_indr_health(path):
+    """Return the rotor-space allocation time series from the INDR dataflash
+    message written by AC_CustomControl_INDI::update(). Keys map to arrays:
+        time_us        [n]
+        t_cmd          [n,4]  per-motor normalized thrust command (Omega^2/Omega_max^2)
+        actuator       [n,4]  per-motor actuator demand from the speed loop
+        saturation     [n]    0 none, 1 yaw shed, 2 collective shift,
+                              3 tilt scaled, 4 clipped
+        rotor_mode     [n]    1 = rotor path drove the motors this tick
+    Command fields are zero on ticks where rotor_mode is 0.
+    """
+    log = DFReader.DFReader_binary(str(path))
+    t, tc, act, sl, rm = [], [], [], [], []
+    while True:
+        m = log.recv_match(type="INDR")
+        if m is None:
+            break
+        t.append(m.TimeUS)
+        tc.append([m.T0, m.T1, m.T2, m.T3])
+        act.append([m.A0, m.A1, m.A2, m.A3])
+        sl.append(m.SL)
+        rm.append(m.RM)
+    return {
+        "time_us": np.asarray(t, float),
+        "t_cmd": np.asarray(tc, float).reshape(-1, 4),
+        "actuator": np.asarray(act, float).reshape(-1, 4),
+        "saturation": np.asarray(sl, int),
+        "rotor_mode": np.asarray(rm, int),
+    }

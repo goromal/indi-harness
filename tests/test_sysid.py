@@ -63,3 +63,33 @@ def test_normalized_effectiveness_matches_motor_perturbations():
     assert np.allclose(seed["g1"], [343.65389566, 343.65389566, 28.8])
     assert not np.allclose(seed["g1"], analytic_g1(P))
     assert np.isclose(seed["g2_yaw"] * seed["torque_per_command"][2, 2], P.Ir)
+
+
+def test_motor_time_constant_recovered_from_json_backend_trace():
+    """Random-step actuator demands through the JSON backend's rotor model,
+    reported one frame late (as the firmware sees RPM), recover tau_m and
+    the one-tick delay without being given either."""
+    from indi_harness.sitl.jsonsim.model import QuadJsonModel
+    P = QuadParams()
+    dt = 1.0 / 400.0
+    m = QuadJsonModel(P, drag_on=False, dt=dt)
+    m.seed_omega(np.full(4, 450.0))
+    rng = np.random.default_rng(3)
+    n = 1600
+    a = np.empty((n, 4))
+    level = np.full(4, 0.25)
+    omega = np.empty((n, 4))
+    for k in range(n):
+        if k % 40 == 0:
+            level = rng.uniform(0.15, 0.45, 4)
+        a[k] = level
+        omega[k] = m._omega          # reported before this tick's demand acts
+        m.step_omega(np.sqrt(a[k]) * P.Omega_max)
+    from indi_harness.sysid import identify_motor_time_constant
+    fit = identify_motor_time_constant(np.arange(n) * dt, a, omega, P.Omega_max)
+    assert fit["delay_ticks"] == 0
+    assert np.allclose(fit["tau_s"], P.tau_m, rtol=0.02), fit
+    # Same trace with one extra frame of reporting delay.
+    fit1 = identify_motor_time_constant(np.arange(n - 1) * dt, a[1:], omega[:-1], P.Omega_max)
+    assert fit1["delay_ticks"] == 1
+    assert np.allclose(fit1["tau_s"], P.tau_m, rtol=0.05), fit1

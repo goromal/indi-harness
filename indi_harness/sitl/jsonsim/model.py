@@ -56,6 +56,9 @@ class QuadJsonModel:
         P = self.P
         omega_cmd = np.clip(np.asarray(omega_cmd, float), 0.0, P.Omega_max)
         d_omega = (omega_cmd - self._omega) * (self.dt / P.tau_m)
+        if P.Omega_dot_max > 0.0:
+            step_max = P.Omega_dot_max * self.dt
+            d_omega = np.clip(d_omega, -step_max, step_max)
         self._omega += d_omega
         u = self.M @ (self._omega ** 2)
         F_body = np.array([0.0, 0.0, -u[0]])
