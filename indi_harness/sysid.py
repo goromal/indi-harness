@@ -195,3 +195,46 @@ def identify_g2(params, T=1.0, amp=60.0, freq=3.0, dt=5e-4):
     A = np.array(rows)
     coef, *_ = np.linalg.lstsq(A, np.array(y), rcond=None)
     return -float(coef[1])          # tau_z = km*r1 - Ir*r2 -> coef[1] = -Ir
+
+
+def identify_motor_time_constant(time_s, actuator, rotor_omega, omega_max=900.0,
+                                 feed_forward=(1.0, 0.0, 0.0), max_delay=4):
+    """Fit the per-motor first-order time constant and transport delay.
+
+    Inputs are the logged actuator demand a_k and measured rotor speed
+    Omega_k on the same controller ticks. The steady-state speed a demand
+    asks for is the inverse of the static feed-forward
+    a = A x^2 + B x + C, x = Omega/Omega_max (the simulator's thrust-linear
+    ESC is A=1, B=C=0, i.e. Omega_ss = sqrt(a) Omega_max). For each candidate
+    delay d the model Omega_{k+1} - Omega_k = (dt/tau)(Omega_ss[k-d] - Omega_k)
+    is fitted through the origin; the delay with the smallest residual wins.
+    Nothing about tau comes from the simulator parameters.
+
+    Returns {"tau_s": [4], "delay_ticks": int, "residual_rms": [4]}.
+    """
+    t = np.asarray(time_s, float)
+    a = np.asarray(actuator, float)
+    om = np.asarray(rotor_omega, float)
+    dt = np.diff(t)
+    if len(dt) < 20 or np.any(dt <= 0):
+        raise ValueError("Need at least 21 strictly time-ordered samples")
+    A, B, C = feed_forward
+    if A != 0.0:
+        disc = np.clip(B * B - 4.0 * A * (C - a), 0.0, None)
+        x = (-B + np.sqrt(disc)) / (2.0 * A)
+    else:
+        x = (a - C) / B
+    omega_ss = np.clip(x, 0.0, None) * omega_max
+    best = None
+    for d in range(max_delay + 1):
+        k = np.arange(d, len(dt))
+        step = (om[k + 1] - om[k]) / dt[k, None]
+        drive = omega_ss[k - d] - om[k]
+        slope = np.sum(step * drive, axis=0) / np.sum(drive * drive, axis=0)
+        resid = np.sqrt(np.mean((step - slope * drive) ** 2, axis=0))
+        score = float(np.mean(resid))
+        if best is None or score < best[0]:
+            best = (score, d, 1.0 / slope, resid)
+    _, delay, tau, resid = best
+    return {"tau_s": np.asarray(tau).tolist(), "delay_ticks": int(delay),
+            "residual_rms": np.asarray(resid).tolist()}

@@ -45,11 +45,13 @@ def run(args):
     param_file = out / "probe.parm"
     param_file.write_text("".join(f"{k} {v}\n" for k, v in params.items()))
     manifest = {"binary": str(binary), "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-                "parameters": params, "windows": [], "success": False}
+                "parameters": params, "rotor_accel_max": args.rotor_accel_max,
+                "step_deg": args.step_deg, "yaw_step_deg": args.yaw_step_deg,
+                "windows": [], "success": False}
     # Refuse to share ports with another run.
     with socket.socket() as check:
         check.bind(("127.0.0.1", 5760))
-    server = Server(port=9002, drag_on=False)
+    server = Server(port=9002, drag_on=False, rotor_accel_max=args.rotor_accel_max)
     truth = []
     original = server.driver.on_packet
     missing = []
@@ -107,13 +109,18 @@ def run(args):
                     if time.monotonic() > deadline:
                         raise TimeoutError("simulator stopped advancing")
                     t = server.model.t - t0
-                    angles = [0., 0.]
+                    angles = [0., 0., 0.]
                     if label == "steps":
                         half = int(t / 2)
-                        angles[(half // 2) % 2] = np.deg2rad(5) * (1 if half % 2 == 0 else -1)
-                    r, p = np.array(angles) / 2
-                    q = [np.cos(r)*np.cos(p), np.sin(r)*np.cos(p),
-                         np.cos(r)*np.sin(p), -np.sin(r)*np.sin(p)]
+                        sign = 1 if half % 2 == 0 else -1
+                        angles[(half // 2) % 2] = np.deg2rad(args.step_deg) * sign
+                        angles[2] = np.deg2rad(args.yaw_step_deg) * sign
+                    r, p, y = np.array(angles) / 2
+                    # ZYX Euler (roll, pitch, yaw) -> quaternion [w, x, y, z]
+                    q = [np.cos(r)*np.cos(p)*np.cos(y) + np.sin(r)*np.sin(p)*np.sin(y),
+                         np.sin(r)*np.cos(p)*np.cos(y) - np.cos(r)*np.sin(p)*np.sin(y),
+                         np.cos(r)*np.sin(p)*np.cos(y) + np.sin(r)*np.cos(p)*np.sin(y),
+                         np.cos(r)*np.cos(p)*np.sin(y) - np.sin(r)*np.sin(p)*np.cos(y)]
                     # GUID_OPTIONS=0: thrust=.5 requests zero climb, preserving
                     # the stock altitude loop while exciting inner control.
                     conn.mav.set_attitude_target_send(0, conn.target_system,
@@ -157,6 +164,12 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--stock", action="store_true")
     parser.add_argument("--param", action="append", default=[])
+    parser.add_argument("--rotor-accel-max", type=float, default=0.0,
+                        help="simulator rotor acceleration limit [rad/s^2]; 0 = unlimited")
+    parser.add_argument("--step-deg", type=float, default=5.0,
+                        help="roll/pitch attitude step size in the steps window")
+    parser.add_argument("--yaw-step-deg", type=float, default=0.0,
+                        help="yaw step added to every attitude step (saturation stress)")
     run(parser.parse_args())
 
 

@@ -83,3 +83,32 @@ def test_accel_equals_wrench_over_mass():
     m.step_wrench(wrench)
     st = m.state()
     assert np.allclose(st["accel_body"], np.asarray(wrench[:3]) / P.m)
+
+
+def _rotor_step_response(params, steps=40):
+    m = QuadJsonModel(params, drag_on=False, dt=DT)
+    m.seed_omega(np.full(4, 400.0))
+    omegas = []
+    for _ in range(steps):
+        m.step_omega(np.full(4, 900.0))
+        omegas.append(m._omega[0])
+    return np.asarray(omegas)
+
+
+def test_rotor_accel_limit_off_by_default_keeps_first_order_lag():
+    """Default Omega_dot_max=0 reproduces the pure first-order lag exactly."""
+    w = _rotor_step_response(QuadParams())
+    expect = 400.0 + (900.0 - 400.0) * (1.0 - (1.0 - DT / P.tau_m) ** np.arange(1, 41))
+    np.testing.assert_allclose(w, expect, rtol=1e-12)
+
+
+def test_rotor_accel_limit_caps_rotor_acceleration():
+    """With Omega_dot_max set, no step exceeds Omega_dot_max*dt, and the rotor
+    still reaches the commanded speed once the lag term falls below the cap."""
+    Pl = QuadParams()
+    Pl.Omega_dot_max = 5000.0
+    w = _rotor_step_response(Pl, steps=400)
+    steps = np.diff(np.concatenate([[400.0], w]))
+    assert steps.max() <= 5000.0 * DT + 1e-9
+    assert np.isclose(steps[0], 5000.0 * DT)     # the cap binds at the step
+    assert abs(w[-1] - 900.0) < 1.0

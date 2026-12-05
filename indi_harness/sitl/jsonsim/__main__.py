@@ -2,6 +2,7 @@
 
     python -m indi_harness.sitl.jsonsim --drag        # drag on
     python -m indi_harness.sitl.jsonsim --no-drag     # clean A/B baseline
+    python -m indi_harness.sitl.jsonsim --rotor-accel-max 20000  # ESC current limit
 """
 import argparse
 import socket
@@ -14,9 +15,11 @@ from indi_harness.sitl.jsonsim.protocol import LockstepDriver
 
 
 class Server:
-    def __init__(self, port=9002, drag_on=True, drag=(0.35, 0.35, 0.15)):
+    def __init__(self, port=9002, drag_on=True, drag=(0.35, 0.35, 0.15),
+                 rotor_accel_max=0.0):
         P = QuadParams()
         P.drag_D = np.diag(np.asarray(drag, float))
+        P.Omega_dot_max = float(rotor_accel_max)
         # ground=True: the SITL vehicle must rest on a ground plane before it
         # arms/takes off (a disarmed free-fall diverges the EKF -> SITL FPE).
         self.model = QuadJsonModel(P, drag_on=drag_on, dt=1.0 / 400.0, ground=True)
@@ -55,13 +58,17 @@ def build_parser():
     ap.add_argument("--dragx", type=float, default=0.35)
     ap.add_argument("--dragy", type=float, default=0.35)
     ap.add_argument("--dragz", type=float, default=0.15)
+    ap.add_argument("--rotor-accel-max", type=float, default=0.0,
+                    help="rotor angular-acceleration limit [rad/s^2]; 0 = unlimited")
     return ap
 
 
 def main():
     a = build_parser().parse_args()
-    print(f"[jsonsim] port={a.port} drag_on={a.drag_on} D=({a.dragx},{a.dragy},{a.dragz})", flush=True)
-    Server(a.port, a.drag_on, (a.dragx, a.dragy, a.dragz)).serve_forever()
+    print(f"[jsonsim] port={a.port} drag_on={a.drag_on} D=({a.dragx},{a.dragy},{a.dragz}) "
+          f"rotor_accel_max={a.rotor_accel_max}", flush=True)
+    Server(a.port, a.drag_on, (a.dragx, a.dragy, a.dragz),
+           a.rotor_accel_max).serve_forever()
 
 
 if __name__ == "__main__":
