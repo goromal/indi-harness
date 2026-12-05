@@ -25,9 +25,9 @@ class QuadParams:
     drag_D: np.ndarray = None  # rotor-drag coeffs, body frame [N/(m/s)]
     pole_pairs: float = 1.0   # bidi-DShot eRPM = mechanical_rpm * pole_pairs
     # Rotor angular-acceleration limit [rad/s^2], a stand-in for the ESC
-    # current / motor torque limit. 0 = unlimited (the pure first-order lag
-    # every earlier result used). A firmware speed loop can overdrive the
-    # first-order lag arbitrarily fast, so speed-loop experiments set this.
+    # current / motor torque limit. 0 = unlimited (a pure first-order lag).
+    # A firmware speed loop can overdrive the first-order lag arbitrarily
+    # fast, so speed-loop experiments set this.
     Omega_dot_max: float = 0.0
 
     def __post_init__(self):
