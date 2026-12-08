@@ -46,20 +46,21 @@ class GuidedStreamer:
             self._sleep_fn(dt)
 
     def _latest(self, msg_type, timeout=2.0):
-        """Newest queued `msg_type`, or the next one to arrive. recv_match
-        returns the OLDEST queued message, and the 20 Hz streams back up while
-        the runner waits, so without draining the runner acts on state ~10 s
-        old -- long enough to race ArduCopter's 10 s auto-disarm."""
+        """The next `msg_type` to arrive after draining the queue (the newest
+        queued one if none arrives). recv_match returns the OLDEST queued
+        message, and the 20 Hz streams back up while the runner waits, so
+        without draining the runner acts on state ~10 s old -- long enough to
+        race ArduCopter's 10 s auto-disarm. Over UDP (the gateway's relay) a
+        full socket buffer drops the newest datagrams, so the last queued
+        message can be stale too."""
         latest = None
         while True:
             m = self.conn.recv_match(type=msg_type, blocking=False)
             if m is None:
                 break
             latest = m
-        if latest is None:
-            latest = self.conn.recv_match(type=msg_type, blocking=True,
-                                          timeout=timeout)
-        return latest
+        fresh = self.conn.recv_match(type=msg_type, blocking=True, timeout=timeout)
+        return fresh or latest
 
     def set_mode_guided(self, timeout=60.0):
         t0 = time.monotonic()

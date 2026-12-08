@@ -126,17 +126,18 @@ def get_local_pos(m, timeout=3.0):
     We stream at high rate and send setpoints in tight loops without reading, so
     the receive buffer backs up; a single blocking recv_match returns the OLDEST
     queued sample, which lags the true position by many seconds and makes a real
-    move look like zero displacement. Drain everything pending, then return the
-    last one (falling back to one blocking read if the buffer was momentarily
-    empty)."""
+    move look like zero displacement. Over UDP (the gateway's relay) a full
+    socket buffer drops the NEWEST datagrams instead, so even the last queued
+    sample can be stale. Drain everything pending, then wait for the next
+    sample, which is current; the drained one is only a fallback."""
     latest = None
     while True:
         msg = m.recv_match(type="LOCAL_POSITION_NED", blocking=False)
         if msg is None:
             break
         latest = msg
-    if latest is None:
-        latest = m.recv_match(type="LOCAL_POSITION_NED", blocking=True, timeout=timeout)
+    fresh = m.recv_match(type="LOCAL_POSITION_NED", blocking=True, timeout=timeout)
+    latest = fresh or latest
     return None if latest is None else (latest.x, latest.y, latest.z)
 
 
