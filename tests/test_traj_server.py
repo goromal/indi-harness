@@ -1,10 +1,11 @@
 """Pure-logic tests for the flatness outer loop trajectory server (no rclpy): origin
-shifting, trajectory-clock latching, battery case-switching, and the
-ready-file protocol that drives battery mode / the DDS-staleness fallback."""
+shifting, trajectory-clock latching, battery case-switching, the ready-file
+protocol that drives battery mode / the setpoint-staleness fallback, and the
+takeoff-point latch for contingency routes."""
 import json
 import numpy as np
 import pytest
-from indi_harness.offboard.traj_server import RAMP_S, TrajServer, read_ready
+from indi_harness.offboard.traj_server import RAMP_S, HomeLatch, TrajServer, read_ready
 from indi_harness.sitl.baseline import BATTERY
 
 CASES = {c.name: c for c in BATTERY}
@@ -54,14 +55,17 @@ def test_read_ready_roundtrip_and_missing(tmp_path):
     p = tmp_path / "trajectory_ready"
     assert read_ready(p) is None          # absent -> None (fallback)
     p.write_text(json.dumps({"case": "lemniscate_fast",
-                             "origin": [1.0, 2.0, -9.7]}))
-    name, origin = read_ready(p)
+                             "origin": [1.0, 2.0, -9.7], "lease_id": 7}))
+    name, origin, lease_id = read_ready(p)
     assert name == "lemniscate_fast"
     assert np.allclose(origin, [1.0, 2.0, -9.7])
+    assert lease_id == 7
     # malformed / partial payloads degrade to None rather than raising
     p.write_text("{not json")
     assert read_ready(p) is None
     p.write_text(json.dumps({"case": "x"}))   # missing origin
+    assert read_ready(p) is None
+    p.write_text(json.dumps({"case": "x", "origin": [0, 0, 0]}))  # no lease
     assert read_ready(p) is None
 
 
@@ -75,14 +79,14 @@ def test_battery_switching_via_ready_file(tmp_path):
         r = read_ready(p)
         if r is None:
             return None                    # no publish -> backend fallback
-        name, origin = r
+        name, origin, _ = r
         s.set_case(CASES[name])
         s.set_origin(origin)
         return s.sample(s.elapsed(sim_time))
 
     assert tick(0.0) is None               # nothing yet -> fallback
 
-    p.write_text(json.dumps({"case": "circle_slow", "origin": [0, 0, -9.7]}))
+    p.write_text(json.dumps({"case": "circle_slow", "origin": [0, 0, -9.7], "lease_id": 1}))
     fo = tick(10.0)
     assert s.case is CASES["circle_slow"]
     assert np.allclose(fo.p, [0, 0, -9.7], atol=1e-9)   # t=0 at origin
@@ -90,7 +94,7 @@ def test_battery_switching_via_ready_file(tmp_path):
     p.unlink()
     assert tick(15.0) is None              # between cases -> fallback
 
-    p.write_text(json.dumps({"case": "lemniscate_slow", "origin": [2, 0, -9.7]}))
+    p.write_text(json.dumps({"case": "lemniscate_slow", "origin": [2, 0, -9.7], "lease_id": 1}))
     tick(20.0)
     assert s.case is CASES["lemniscate_slow"]
     assert s.elapsed(21.0) == 1.0          # clock re-latched at the switch
@@ -121,3 +125,10 @@ def test_reference_starts_at_rest_on_the_engagement_origin(name):
     assert np.allclose(fo.p, origin, atol=1e-9)
     assert np.allclose(fo.v, 0.0, atol=1e-9)
     assert np.allclose(fo.a, 0.0, atol=1e-9)
+
+
+def test_home_latches_the_first_position_on_the_ground():
+    h = HomeLatch()
+    assert h.observe([5.0, 0.0, -10.0], landed_state=2) is None   # airborne
+    assert h.observe([1.0, 2.0, -0.1], landed_state=1) == [1.0, 2.0, -0.1]
+    assert h.observe([9.0, 9.0, 0.0], landed_state=1) == [1.0, 2.0, -0.1]

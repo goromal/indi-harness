@@ -7,21 +7,40 @@ retry, a drain-the-buffer freshest-LOCAL_POSITION_NED read, guided takeoff with
 altitude-settle, and a held NED velocity move. Deliberately procedural (talks to
 a pymavlink connection directly); the richer battery runners live in baseline*.
 
-The custom-controller LOW->HIGH engage helper is NOT here -- it lives in
+The custom-controller engage helper is NOT here -- it lives in
 baseline_cc.engage_custom_controller; import it from there.
+
+The default URL is the autopilot gateway's GCS relay. The relay serves only
+addresses that have sent something in the last 10 s, so connect() announces
+this tool with a GCS heartbeat at 1 Hz for as long as the process runs.
 """
+import threading
 import time
 from pymavlink import mavutil
 
+GATEWAY_RELAY_URL = "udpout:127.0.0.1:14550"
 
-def connect(url="tcp:127.0.0.1:5790", timeout=180.0):
+
+def _announce(m, period=1.0):
+    """Send a GCS heartbeat every `period` s on a daemon thread."""
+    def loop():
+        while True:
+            m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS,
+                                 mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+            time.sleep(period)
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def connect(url=GATEWAY_RELAY_URL, timeout=180.0):
     """Open a MAVLink connection and wait for a heartbeat that carries a nonzero
     autopilot system id. A bare wait_heartbeat can return with target_system=0
     (timeout, or a heartbeat from a non-autopilot component), after which every
     command is addressed to system 0 and arming silently never takes. Returns the
     connection (with target_system possibly still 0 if none arrived in time; the
-    caller should check)."""
+    caller should check). Outgoing-UDP connections are announced (see above)."""
     m = mavutil.mavlink_connection(url)
+    if url.startswith("udpout:"):
+        _announce(m)
     t0 = time.time()
     while time.time() - t0 < timeout:
         m.wait_heartbeat(timeout=10)

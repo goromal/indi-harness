@@ -1,4 +1,4 @@
-"""Guided-mode MAVLink trajectory streamer . Talks to mavlink-router's GCS TCP port (default 5790).
+"""Guided-mode MAVLink trajectory streamer . Talks to the autopilot gateway's GCS relay (UDP 14550).
 
 The FlightRecord's (traj_t, boot_ms) pairs are the ONLY bridge between the
 trajectory clock and ArduPilot's boot clock — align.py fits the linear map
@@ -36,9 +36,9 @@ class GuidedStreamer:
         self._clock, self._sleep_fn = clock, sleep
 
     @classmethod
-    def connect(cls, url="tcp:127.0.0.1:5790", rate_hz=50.0):
-        conn = mavutil.mavlink_connection(url)
-        conn.wait_heartbeat(timeout=120)
+    def connect(cls, url=None, rate_hz=50.0):
+        from . import mavflight
+        conn = mavflight.connect(url or mavflight.GATEWAY_RELAY_URL, timeout=120)
         return cls(conn, rate_hz=rate_hz)
 
     def _sleep(self, dt):

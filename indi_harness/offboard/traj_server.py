@@ -1,23 +1,28 @@
-"""flatness outer-loop controller trajectory server: publish ardupilot_msgs/FlatSetpoint over the
-custom AP_DDS topic (rt/ap/flat_setpoint) so the in-firmware INDI outer loop
-(AC_CustomControl_INDI, CC_TYPE=3, CC3_OUTER_EN=1) can fly a minimum-snap /
-analytic flat-output reference.
+"""Flatness outer-loop trajectory server: stream the flat reference to the
+in-firmware INDI outer loop (AC_CustomControl_INDI, CC_TYPE=3,
+CC3_OUTER_EN=1) through the autopilot gateway, and keep a contingency route
+on board.
 
 Design notes
 ------------
-* The message carries the full flat reference {p,v,a,j,s, yaw,yaw_rate,
-  yaw_accel} in the **NED world frame** -- the firmware FlatRef cache consumes
-  the fields verbatim (no ENU->NED flip on the wire; the trajectory-server owns
-  the frame). This mirrors the AP_DDS FlatSetpoint IDL added in .
-* Trajectory time comes from the SITL clock (/ap/clock), never wall clock, so
-  sim-time slowdown does not skew the feedforward phasing . The origin is captured from the first /ap/pose/filtered so the
-  trajectory is engaged relative to the vehicle's position (the _Shifted
-  convention reused from the offboard node).
-* Pure logic (TrajServer) is duck-typed and offline-testable; the rclpy shell
+* Setpoints go to the gateway's flat_setpoint topic as the full flat
+  reference {p,v,a,j,s, yaw,yaw_rate,yaw_accel} in the **NED world frame**
+  (EKF origin); the gateway forwards them as FLAT_SETPOINT. They carry the
+  flight runner's lease id, which the runner writes into the ready-file.
+* Trajectory time follows the autopilot's clock (vehicle_state's
+  autopilot_time_boot_ms, extrapolated between messages), never wall clock,
+  so a slow simulator does not skew the feedforward phasing.
+* Every 5 s, from start-up, the server publishes a contingency route: a
+  straight line from the vehicle back to the takeoff point (the first
+  position seen on the ground), ending in a landing there. The gateway only
+  lets the vehicle take off with a fresh route on board and stops its
+  failsafe heartbeat once airborne with a stale one.
+* Pure logic (TrajServer, read_ready) is offline-testable; the rclpy shell
   at the bottom is imported lazily (host test envs have no rclpy).
 """
 import json
 import pathlib
+import time
 
 import numpy as np
 
@@ -31,7 +36,7 @@ RAMP_S = 3.0
 
 
 def reference_duration(case):
-    """Length of a case's DDS reference including its start and stop ramps;
+    """Length of a case's reference including its start and stop ramps;
     the runner must hold the ready-file this long."""
     return case.duration + RAMP_S
 
@@ -85,125 +90,84 @@ class TrajServer:
         return traj.ref(t)
 
 
-def _fill_vec3(v3, arr):
-    v3.x, v3.y, v3.z = float(arr[0]), float(arr[1]), float(arr[2])
-
-
-def build_msg(FlatSetpoint, fo, stamp):
-    """Construct an ardupilot_msgs/FlatSetpoint from a FlatOutput (NED)."""
-    msg = FlatSetpoint()
-    msg.stamp = stamp
-    _fill_vec3(msg.position, fo.p)
-    _fill_vec3(msg.velocity, fo.v)
-    _fill_vec3(msg.acceleration, fo.a)
-    _fill_vec3(msg.jerk, fo.j)
-    _fill_vec3(msg.snap, fo.s)
-    msg.yaw = float(fo.psi)
-    msg.yaw_rate = float(fo.dpsi)
-    msg.yaw_accel = float(fo.ddpsi)
-    return msg
+# Contingency route publication period [s].
+ROUTE_PERIOD_S = 5.0
 
 
 def read_ready(path):
-    """Parse a baseline_outer ready-file {case, origin} (NED origin), or return
-    None when it is absent/unreadable. In battery mode the runner writes this
-    per case (with the case's hover origin) and unlinks it between cases -- so
-    None naturally starves the DDS reference and the backend falls back to the
-    stock loop, exercising the DDS-staleness path between every case."""
+    """Parse a baseline_outer ready-file {case, origin, lease_id} (NED
+    origin), or return None when it is absent/unreadable. The runner writes
+    it per case (with the case's hover origin) and unlinks it between cases --
+    so None starves the reference and the backend falls back to the stock
+    loop, exercising the setpoint-staleness path between every case."""
     try:
         d = json.loads(pathlib.Path(path).read_text())
-        return d["case"], np.asarray(d["origin"], float)
-    except (FileNotFoundError, ValueError, KeyError):
+        return d["case"], np.asarray(d["origin"], float), int(d["lease_id"])
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
         return None
 
 
-def run_traj_server(server, rate_hz=50.0, spin=None, ready_file=None,
-                    battery=None):
-    """rclpy shell. Publishes FlatSetpoint on /ap/flat_setpoint (DDS
-    rt/ap/flat_setpoint) at rate_hz, timed off /ap/clock. Imported lazily --
-    host test envs have no rclpy.
+class HomeLatch:
+    """The takeoff point: the first position observed on the ground."""
 
-    Two origin modes:
-    * single-case (default): origin latched from the first /ap/pose/filtered.
-    * battery (ready_file + battery name->Case): origin + active case read from
-      the runner's ready-file each tick; when it is absent (between cases) no
-      setpoint is published, so the backend falls back to the stock loop."""
-    import rclpy
-    from rclpy.node import Node
-    from rclpy.qos import qos_profile_sensor_data
-    from rosgraph_msgs.msg import Clock
-    from geometry_msgs.msg import PoseStamped
-    from ardupilot_msgs.msg import FlatSetpoint
-    from ..sitl.frames import enu_to_ned
+    def __init__(self):
+        self.home = None
 
-    class TrajNode(Node):
-        def __init__(self):
-            super().__init__("indi_traj_server")
-            self.sim_time = None
-            self.pub = self.create_publisher(FlatSetpoint, "/ap/flat_setpoint", 10)
-            self.create_subscription(Clock, "/ap/clock", self._on_clock,
-                                     qos_profile_sensor_data)
-            self.create_subscription(PoseStamped, "/ap/pose/filtered",
-                                     self._on_pose, qos_profile_sensor_data)
-            self.create_timer(1.0 / rate_hz, self._tick)
+    def observe(self, position_ned, landed_state):
+        from ..gateway import LANDED_ON_GROUND
+        if self.home is None and landed_state == LANDED_ON_GROUND:
+            self.home = [float(v) for v in position_ned]
+        return self.home
 
-        def _on_clock(self, msg):
-            self.sim_time = msg.clock.sec + msg.clock.nanosec * 1e-9
 
-        def _on_pose(self, msg):
-            # Single-case mode latches the origin from the first pose; battery
-            # mode takes origin (and case) from the ready-file instead.
-            if battery is None and server.origin is None:
-                p = msg.pose.position
-                server.set_origin(enu_to_ned([p.x, p.y, p.z]))
+def run_traj_server(server, ready_file, battery, rate_hz=50.0, client=None):
+    """Stream setpoints while the runner's ready-file names a case, and a
+    contingency route every ROUTE_PERIOD_S, until interrupted."""
+    from ..gateway import GatewayClient, contingency_route
 
-        def _tick(self):
-            if self.sim_time is None:
-                return
-            if battery is not None:
-                # Battery mode: follow the runner's ready-file. Absent => no
-                # setpoint this tick (backend falls back), which is the desired
-                # DDS-staleness behaviour between cases.
-                r = read_ready(ready_file)
-                if r is None:
-                    return
-                name, origin = r
-                server.set_case(battery[name])
-                server.set_origin(origin)
-            if server.origin is None or server.case is None:
-                return
-            t = server.elapsed(self.sim_time)
-            fo = server.sample(t)
-            self.pub.publish(build_msg(FlatSetpoint, fo,
-                                       self.get_clock().now().to_msg()))
-
-    rclpy.init()
-    node = TrajNode()
+    gw = client or GatewayClient("trajectory_streamer")
+    home = HomeLatch()
+    next_route = 0.0
+    period = 1.0 / rate_hz
+    next_tick = time.monotonic()
     try:
-        (spin or (lambda r, n: r.spin(n)))(rclpy, node)
+        while True:
+            next_tick += period
+            st = gw.state
+            if st is not None:
+                position = gw.position()
+                home.observe(position, st.landed_state)
+                now = time.monotonic()
+                if home.home is not None and now >= next_route:
+                    gw.publish_route(contingency_route(position, home.home))
+                    next_route = now + ROUTE_PERIOD_S
+                ready = read_ready(ready_file)
+                t_ap = gw.clock.now()
+                if ready is not None and t_ap is not None:
+                    name, origin, lease_id = ready
+                    server.set_case(battery[name])
+                    server.set_origin(origin)
+                    gw.publish_setpoint(server.sample(server.elapsed(t_ap)), lease_id)
+            time.sleep(max(0.0, next_tick - time.monotonic()))
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        if client is None:
+            gw.close()
 
 
 def main():
     import argparse
     from ..sitl.baseline import BATTERY
-    ap = argparse.ArgumentParser(description="flatness outer-loop controller flat-setpoint server")
-    ap.add_argument("--case", default="circle_slow",
-                    help="battery case name to stream (single-case mode)")
+    ap = argparse.ArgumentParser(description="flat-setpoint and contingency-route server")
     ap.add_argument("--rate-hz", type=float, default=50.0)
-    ap.add_argument("--ready-file", default=None,
-                    help="battery mode: follow this baseline_outer ready-file "
-                         "({case,origin}) case-by-case instead of a fixed --case")
+    ap.add_argument("--ready-file", required=True,
+                    help="follow this baseline_outer ready-file ({case, origin, "
+                         "lease_id}) case by case")
     args = ap.parse_args()
-    if args.ready_file:
-        battery = {c.name: c for c in BATTERY}
-        run_traj_server(TrajServer(), rate_hz=args.rate_hz,
-                        ready_file=args.ready_file, battery=battery)
-    else:
-        case = next(c for c in BATTERY if c.name == args.case)
-        run_traj_server(TrajServer(case), rate_hz=args.rate_hz)
+    battery = {c.name: c for c in BATTERY}
+    try:
+        run_traj_server(TrajServer(), args.ready_file, battery, rate_hz=args.rate_hz)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

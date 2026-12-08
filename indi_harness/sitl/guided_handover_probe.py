@@ -19,7 +19,7 @@ import numpy as np
 from pymavlink import DFReader, mavutil
 
 from . import mavflight
-from .baseline_cc import engage_custom_controller, _rc_override
+from .baseline_cc import engage_custom_controller
 from .jsonsim.__main__ import Server
 from .setpoints import Setpoint
 
@@ -278,7 +278,7 @@ def run(args):
                 raise RuntimeError(
                     f"handover precondition failed: {pre_engagement_peak:.3f} rad/s")
             if args.engage_indi:
-                if not engage_custom_controller(conn, 9):
+                if not engage_custom_controller(conn):
                     raise RuntimeError("custom controller engagement not confirmed")
                 check_bounds()
                 mark("indi_engaged")
@@ -299,8 +299,6 @@ def run(args):
     finally:
         if conn is not None:
             try:
-                if args.engage_indi:
-                    _rc_override(conn, 9, 65535)
                 mavflight.disarm(conn, force=True)
                 time.sleep(1)
                 conn.close()
