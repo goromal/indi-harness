@@ -17,6 +17,8 @@ Design notes
   position seen on the ground), ending in a landing there. The gateway only
   lets the vehicle take off with a fresh route on board and stops its
   failsafe heartbeat once airborne with a stale one.
+* Visualization topics (reference path, current setpoint, tracking error)
+  are published alongside; see traj_viz.
 * Pure logic (TrajServer, read_ready) is offline-testable; the rclpy shell
   at the bottom is imported lazily (host test envs have no rclpy).
 """
@@ -122,16 +124,19 @@ class HomeLatch:
 
 def run_traj_server(server, ready_file, battery, rate_hz=50.0, client=None):
     """Stream setpoints while the runner's ready-file names a case, and a
-    contingency route every ROUTE_PERIOD_S, until interrupted."""
+    contingency route every ROUTE_PERIOD_S, until interrupted. Also publishes
+    the visualization topics of traj_viz."""
     from ..gateway import GatewayClient, contingency_route
+    from .traj_viz import TrajectoryViz
 
     gw = client or GatewayClient("trajectory_streamer")
+    viz = TrajectoryViz(gw.node)
     home = HomeLatch()
     next_route = 0.0
     period = 1.0 / rate_hz
     next_tick = time.monotonic()
     try:
-        while True:
+        while gw.ok():
             next_tick += period
             st = gw.state
             if st is not None:
@@ -147,7 +152,12 @@ def run_traj_server(server, ready_file, battery, rate_hz=50.0, client=None):
                     name, origin, lease_id = ready
                     server.set_case(battery[name])
                     server.set_origin(origin)
-                    gw.publish_setpoint(server.sample(server.elapsed(t_ap)), lease_id)
+                    fo = server.sample(server.elapsed(t_ap))
+                    gw.publish_setpoint(fo, lease_id)
+                    viz.case(server, name)
+                    viz.tick(fo, position)
+                elif ready is None:
+                    viz.case(server, None)
             time.sleep(max(0.0, next_tick - time.monotonic()))
     finally:
         if client is None:

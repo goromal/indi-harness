@@ -115,7 +115,7 @@ def _take_off_over_gateway(gw, evidence):
     print(f"settled handover: {evidence['handover']}", flush=True)
 
 
-def _fly_custom(gw, cases, ready_file, settle_s, evidence):
+def _fly_custom(gw, cases, ready_file, settle_s, evidence, repeat=1):
     _take_off_over_gateway(gw, evidence)
     print("engaging custom controller", flush=True)
     gw.command_ok("ENGAGE_CUSTOM")
@@ -123,7 +123,8 @@ def _fly_custom(gw, cases, ready_file, settle_s, evidence):
     evidence["indi_settle"] = _settled(gw, settle_s)
     print(f"settled INDI before the reference: {evidence['indi_settle']}", flush=True)
     flown = []
-    for case in cases:
+    import itertools
+    for case in (itertools.cycle(cases) if repeat == 0 else list(cases) * repeat):
         origin = gw.position()
         hold_s = reference_duration(case)
         print(f"holding for {case.name} ({hold_s:.1f} s) -- outer loop flies it", flush=True)
@@ -175,7 +176,7 @@ def _fly_stock(url, cases, evidence):
 
 
 def run_battery_outer(out_dir, ready_file=None, cases=None, settle_s=4.0,
-                      stock=False, url=GATEWAY_RELAY_URL):
+                      stock=False, url=GATEWAY_RELAY_URL, repeat=1):
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     evidence = {"bounds": dict(BOUNDS), "controller": "stock" if stock else "custom",
@@ -188,7 +189,7 @@ def run_battery_outer(out_dir, ready_file=None, cases=None, settle_s=4.0,
             if ready_file is None:
                 raise ValueError("the custom controller needs --ready-file")
             gw = GatewayClient("mission_executive", node_name="flight_runner")
-            flown = _fly_custom(gw, cases or BATTERY, ready_file, settle_s, evidence)
+            flown = _fly_custom(gw, cases or BATTERY, ready_file, settle_s, evidence, repeat)
             gw.release()
         (out / "indi_flatness_flown.json").write_text(json.dumps(flown, indent=1))
         evidence["success"] = True
@@ -212,6 +213,9 @@ def main():
                     help="written with {case, origin, lease_id} for each case")
     ap.add_argument("--cases", default=None,
                     help="comma-separated case names (default: full battery)")
+    ap.add_argument("--repeat", type=int, default=1,
+                    help="fly the cases this many times without landing (0: until "
+                         "interrupted); custom controller only")
     ap.add_argument("--stock", action="store_true",
                     help="fly the reference with stock GUIDED; never engage")
     args = ap.parse_args()
@@ -220,7 +224,7 @@ def main():
         names = set(args.cases.split(","))
         cases = [c for c in BATTERY if c.name in names]
     run_battery_outer(args.out, ready_file=args.ready_file, cases=cases,
-                      stock=args.stock, url=args.url)
+                      stock=args.stock, url=args.url, repeat=args.repeat)
 
 
 if __name__ == "__main__":

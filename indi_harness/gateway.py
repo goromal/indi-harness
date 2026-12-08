@@ -126,8 +126,16 @@ class GatewayClient:
 
     # ------------------------------------------------------------ plumbing
     def _spin_loop(self):
-        while not self._stop.is_set() and self._rclpy.ok():
-            self._rclpy.spin_once(self.node, timeout_sec=0.05)
+        from rclpy.executors import ExternalShutdownException
+        try:
+            while not self._stop.is_set() and self._rclpy.ok():
+                self._rclpy.spin_once(self.node, timeout_sec=0.05)
+        except ExternalShutdownException:
+            pass  # SIGINT/SIGTERM: rclpy shut the context down
+
+    def ok(self):
+        """False once rclpy has shut down (e.g. on SIGINT)."""
+        return self._rclpy.ok()
 
     def _keepalive_loop(self):
         while not self._stop.wait(self._keepalive_period):
