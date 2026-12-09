@@ -7,21 +7,40 @@ retry, a drain-the-buffer freshest-LOCAL_POSITION_NED read, guided takeoff with
 altitude-settle, and a held NED velocity move. Deliberately procedural (talks to
 a pymavlink connection directly); the richer battery runners live in baseline*.
 
-The custom-controller LOW->HIGH engage helper is NOT here -- it lives in
+The custom-controller engage helper is NOT here -- it lives in
 baseline_cc.engage_custom_controller; import it from there.
+
+The default URL is the autopilot gateway's GCS relay. The relay serves only
+addresses that have sent something in the last 10 s, so connect() announces
+this tool with a GCS heartbeat at 1 Hz for as long as the process runs.
 """
+import threading
 import time
 from pymavlink import mavutil
 
+GATEWAY_RELAY_URL = "udpout:127.0.0.1:14550"
 
-def connect(url="tcp:127.0.0.1:5790", timeout=180.0):
+
+def _announce(m, period=1.0):
+    """Send a GCS heartbeat every `period` s on a daemon thread."""
+    def loop():
+        while True:
+            m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS,
+                                 mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+            time.sleep(period)
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def connect(url=GATEWAY_RELAY_URL, timeout=180.0):
     """Open a MAVLink connection and wait for a heartbeat that carries a nonzero
     autopilot system id. A bare wait_heartbeat can return with target_system=0
     (timeout, or a heartbeat from a non-autopilot component), after which every
     command is addressed to system 0 and arming silently never takes. Returns the
     connection (with target_system possibly still 0 if none arrived in time; the
-    caller should check)."""
+    caller should check). Outgoing-UDP connections are announced (see above)."""
     m = mavutil.mavlink_connection(url)
+    if url.startswith("udpout:"):
+        _announce(m)
     t0 = time.time()
     while time.time() - t0 < timeout:
         m.wait_heartbeat(timeout=10)
@@ -107,17 +126,18 @@ def get_local_pos(m, timeout=3.0):
     We stream at high rate and send setpoints in tight loops without reading, so
     the receive buffer backs up; a single blocking recv_match returns the OLDEST
     queued sample, which lags the true position by many seconds and makes a real
-    move look like zero displacement. Drain everything pending, then return the
-    last one (falling back to one blocking read if the buffer was momentarily
-    empty)."""
+    move look like zero displacement. Over UDP (the gateway's relay) a full
+    socket buffer drops the NEWEST datagrams instead, so even the last queued
+    sample can be stale. Drain everything pending, then wait for the next
+    sample, which is current; the drained one is only a fallback."""
     latest = None
     while True:
         msg = m.recv_match(type="LOCAL_POSITION_NED", blocking=False)
         if msg is None:
             break
         latest = msg
-    if latest is None:
-        latest = m.recv_match(type="LOCAL_POSITION_NED", blocking=True, timeout=timeout)
+    fresh = m.recv_match(type="LOCAL_POSITION_NED", blocking=True, timeout=timeout)
+    latest = fresh or latest
     return None if latest is None else (latest.x, latest.y, latest.z)
 
 

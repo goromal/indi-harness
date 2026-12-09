@@ -1,10 +1,9 @@
 """stock-guided baseline battery: fly canned trajectories in GUIDED against SITL and
 score EKF tracking RMSE from the .BIN dataflash .
 
-Usage (from inside the drone VM, or anywhere that reaches the router):
+Usage (inside the drone VM, through the autopilot gateway's GCS relay):
     python3 -m indi_harness.sitl.baseline \
-        --url tcp:127.0.0.1:5790 --logs-dir /data/drone/ardusitl/logs \
-        --out /tmp/stock_guided
+        --logs-dir /data/drone/ardusitl/logs --out /tmp/stock_guided
 """
 import argparse
 import json
@@ -15,6 +14,7 @@ import numpy as np
 from ..trajectory import Circle, Lemniscate, Hover, FlatOutput
 from .align import boot_to_traj_map, evaluate_bin
 from .binlog import read_ekf_pos
+from .mavflight import GATEWAY_RELAY_URL
 from .streamer import GuidedStreamer
 
 ALT_M = 10.0
@@ -115,7 +115,7 @@ def run_battery(url, logs_dir, out_dir, cases=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--url", default="tcp:127.0.0.1:5790")
+    ap.add_argument("--url", default=GATEWAY_RELAY_URL)
     ap.add_argument("--logs-dir", default="/data/drone/ardusitl/logs")
     ap.add_argument("--out", default="/tmp/stock_guided")
     args = ap.parse_args()

@@ -17,7 +17,7 @@ import numpy as np
 from pymavlink import mavutil
 
 from . import mavflight
-from .baseline_cc import engage_custom_controller, _rc_override
+from .baseline_cc import engage_custom_controller
 from .jsonsim.__main__ import Server
 from .streamer import GuidedStreamer
 
@@ -99,7 +99,7 @@ def run(args):
             assert mavflight.takeoff(conn, 5, timeout=90, settle_window=2) is not None, "takeoff failed"
             print("takeoff settled", flush=True)
             if not args.stock:
-                assert engage_custom_controller(conn, 9), "custom engagement not confirmed"
+                assert engage_custom_controller(conn), "custom engagement not confirmed"
 
             for label, duration in [("hover", 8), ("steps", 16), ("dropout", 4), ("recovery", 6)]:
                 missing[:] = [0] if label == "dropout" else []
@@ -125,8 +125,6 @@ def run(args):
                     # the stock altitude loop while exciting inner control.
                     conn.mav.set_attitude_target_send(0, conn.target_system,
                         conn.target_component, 7, q, 0, 0, 0, .5)
-                    if not args.stock:
-                        _rc_override(conn, 9, 2000)
                     while conn.recv_match(blocking=False) is not None:
                         pass
                     st = server.model.state()

@@ -106,9 +106,10 @@ class QueuedAutopilot:
     rejected while disarmed, as ArduCopter does."""
     target_system, target_component = 1, 1
 
-    def __init__(self, armed=False, backlog=()):
+    def __init__(self, armed=False, backlog=(), north=0.0):
         self.mav = self
         self.armed, self.climbing, self.alt = armed, False, 0.0
+        self.north = north
         self.queue = list(backlog)
         self.commands = []
 
@@ -126,7 +127,7 @@ class QueuedAutopilot:
         if self.climbing:
             self.alt = min(self.alt + 2.5, 10.0)
         self.queue += [heartbeat(self.armed),
-                       Msg(mtype="LOCAL_POSITION_NED", x=0.0, y=0.0, z=-self.alt)]
+                       Msg(mtype="LOCAL_POSITION_NED", x=self.north, y=0.0, z=-self.alt)]
 
     def recv_match(self, type=None, blocking=False, timeout=None):
         while True:
@@ -163,10 +164,20 @@ def test_local_position_reads_the_newest_sample_not_a_stale_backlog():
     # backs up. Reading the oldest queued sample latched the next case origin
     # where the previous case ended, not where the vehicle is at engagement.
     stale = [Msg(mtype="LOCAL_POSITION_NED", x=2.4, y=0.0, z=-10.0)] * 60
-    current = Msg(mtype="LOCAL_POSITION_NED", x=0.1, y=0.0, z=-10.0)
-    ap = QueuedAutopilot(armed=True, backlog=stale + [current])
+    ap = QueuedAutopilot(armed=True, backlog=stale, north=0.1)
+    ap.alt = 10.0
     origin = GuidedStreamer(ap, realtime=False).local_position()
     assert np.allclose(origin, [0.1, 0.0, -10.0])
+
+
+def test_local_position_waits_past_a_queue_that_lost_its_newest_samples():
+    # Over UDP a full socket buffer drops the newest datagrams, so every queued
+    # sample is stale; only the next arrival is current.
+    from indi_harness.sitl import mavflight
+    stale = [Msg(mtype="LOCAL_POSITION_NED", x=0.4, y=0.0, z=-11.0)] * 60
+    ap = QueuedAutopilot(armed=True, backlog=stale, north=33.0)
+    ap.alt = 11.0
+    assert np.allclose(mavflight.get_local_pos(ap), [33.0, 0.0, -11.0])
 
 
 class FakeClock:
